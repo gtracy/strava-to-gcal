@@ -1,6 +1,8 @@
 # strava-to-gcal
 A bot that listens for Strava activity and pushes events to Google Calendar
 
+[![CI](https://github.com/gtracy/strava-to-gcal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gtracy/strava-to-gcal/actions/workflows/ci.yml)
+
 ## Testing Strategy
 
 ### Backend
