@@ -50,6 +50,7 @@ describe('scripts/list-users.js', () => {
                 selectedCalendarSummary: 'Fitness Calendar',
                 metricPreference: 'mi',
                 lastSyncTime: '2026-10-18T00:00:00.000Z',
+                userCreationTime: '2026-09-19T12:00:00.000Z',
                 googleAccessToken: 'secret-google-access',
                 googleRefreshToken: 'secret-google-refresh',
                 stravaAccessToken: 'secret-strava-access',
@@ -65,6 +66,7 @@ describe('scripts/list-users.js', () => {
                 status: 'ACTIVE',
                 calendar: 'Fitness Calendar',
                 units: 'mi',
+                created: '2026-09-19T12:00:00.000Z',
                 lastSync: '2026-10-18T00:00:00.000Z',
                 googleUserId: 'g-123',
             });
@@ -89,6 +91,7 @@ describe('scripts/list-users.js', () => {
                 status: 'PENDING_STRAVA',
                 calendar: 'primary',
                 units: '(default)',
+                created: 'N/A',
                 lastSync: 'N/A',
                 googleUserId: 'g-456',
             });
@@ -104,6 +107,7 @@ describe('scripts/list-users.js', () => {
                 status: 'ACTIVE',
                 calendar: 'primary',
                 units: 'mi',
+                created: '2026-09-19T12:00:00.000Z',
                 lastSync: '2026-10-18T08:00:00.000Z',
                 googleUserId: 'g-12345',
             };
@@ -117,6 +121,7 @@ describe('scripts/list-users.js', () => {
                 'Email': 'john@example.com',
                 'Status': 'ACTIVE',
                 'Units': 'mi',
+                'Created': '2026-09-19T12:00:00.000Z',
                 'Last Sync': '2026-10-18T08:00:00.000Z',
             });
 
