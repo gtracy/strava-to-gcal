@@ -87,6 +87,7 @@ function sanitizeUser(user) {
         status,
         calendar: user.selectedCalendarSummary || user.selectedCalendarId || 'primary',
         units: user.metricPreference || '(default)',
+        created: user.userCreationTime || 'N/A',
         lastSync: user.lastSyncTime || user.updatedAt || user.createdAt || 'N/A',
         googleUserId: user.googleUserId || '(none)'
     };
@@ -193,6 +194,7 @@ function formatTableRow(u, idx) {
         'Email': u.email,
         'Status': u.status,
         'Units': u.units,
+        'Created': u.created,
         'Last Sync': u.lastSync
     };
 }

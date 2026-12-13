@@ -116,7 +116,7 @@ exports.handler = async (event) => {
             // 3. Save/Update User
             let user = await userRepository.getUserByGoogleId(googleUserId);
             if (!user) {
-                user = { googleUserId, email };
+                user = { googleUserId, email, userCreationTime: new Date().toISOString() };
             }
 
             user.name = payload.name;

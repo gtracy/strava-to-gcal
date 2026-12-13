@@ -236,4 +236,25 @@ describe('Auth Endpoints', () => {
         expect(userRepository.saveUser).toHaveBeenCalled();
         expect(queueService.enqueueActivityFetch).toHaveBeenCalledWith('98765', 30);
     });
+
+    it('POST /auth/google sets userCreationTime for a new user', async () => {
+        authService.exchangeGoogleCode.mockResolvedValue({ access_token: 'a', id_token: 'i' });
+        authService.verifyGoogleToken.mockResolvedValue({ sub: '12345', email: 'test@example.com' });
+        userRepository.getUserByGoogleId.mockResolvedValue(null);
+        userRepository.saveUser.mockResolvedValue();
+        const response = await app.handler({ routeKey: 'POST /auth/google', body: JSON.stringify({ code: 'c', redirectUri: 'http://localhost' }) });
+        expect(response.statusCode).toBe(200);
+        const saved = userRepository.saveUser.mock.calls[0][0];
+        expect(saved.userCreationTime).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    });
+
+    it('POST /auth/google preserves existing userCreationTime', async () => {
+        authService.exchangeGoogleCode.mockResolvedValue({ access_token: 'a', id_token: 'i' });
+        authService.verifyGoogleToken.mockResolvedValue({ sub: '12345', email: 'test@example.com' });
+        userRepository.getUserByGoogleId.mockResolvedValue({ googleUserId: '12345', email: 'test@example.com', userCreationTime: '2026-09-19T12:00:00.000Z' });
+        userRepository.saveUser.mockResolvedValue();
+        const response = await app.handler({ routeKey: 'POST /auth/google', body: JSON.stringify({ code: 'c', redirectUri: 'http://localhost' }) });
+        expect(response.statusCode).toBe(200);
+        expect(userRepository.saveUser.mock.calls[0][0].userCreationTime).toBe('2026-09-19T12:00:00.000Z');
+    });
 });
