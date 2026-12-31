@@ -12,7 +12,7 @@ on:
 jobs:
   test:
     name: Run Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -34,3 +34,9 @@ jobs:
 
       - name: Run frontend tests
         run: cd frontend && npm test -- --run
+
+      - name: Install Playwright Chromium
+        run: cd frontend && npx playwright install --with-deps chromium
+
+      - name: Run production bundle smoke tests
+        run: cd frontend && npm run test:e2e:prod

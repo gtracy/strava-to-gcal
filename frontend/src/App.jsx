@@ -6,7 +6,7 @@ import stravaConnectBtn from './assets/btn_strava_connectwith_orange.svg';
 import stravaPoweredBy from './assets/api_logo_pwrdBy_strava_horiz_white.svg';
 import Support from './Support';
 import './App.css'
-import ReactGA from 'react-ga4';
+import { trackPageView, trackEvent } from './analytics';
 
 function App({ dynamicConfig }) {
   const API_URL = dynamicConfig?.VITE_API_URL || import.meta.env.VITE_API_URL;
@@ -95,7 +95,7 @@ function App({ dynamicConfig }) {
   const location = useLocation();
   // Track page view on route change
   useEffect(() => {
-    ReactGA.send({ hitType: 'pageview', page: location.pathname });
+    trackPageView(location.pathname);
   }, [location]);
 
   // Check for Strava Callback
@@ -155,7 +155,7 @@ function App({ dynamicConfig }) {
           fetchCalendars(res.data.token);
         }
 
-        ReactGA.event({
+        trackEvent({
           category: 'Engagement',
           action: 'Google Login',
           label: 'Success'
@@ -238,7 +238,7 @@ function App({ dynamicConfig }) {
       await fetchCalendars(token);
       showMessage('Calendar created successfully!', 'success');
 
-      ReactGA.event({
+      trackEvent({
         category: 'Engagement',
         action: 'Create Calendar',
         label: 'Success'
@@ -282,7 +282,7 @@ function App({ dynamicConfig }) {
       });
       handleLogout('Account deleted successfully. All data has been removed!', 'success');
 
-      ReactGA.event({
+      trackEvent({
         category: 'Engagement',
         action: 'Account Disconnect',
         label: 'Success'
@@ -347,7 +347,7 @@ function App({ dynamicConfig }) {
       setUser(prev => ({ ...prev, hasStrava: true }));
       showMessage('Strava Connected Successfully!', 'success');
 
-      ReactGA.event({
+      trackEvent({
         category: 'Engagement',
         action: 'Strava Connect',
         label: 'Success'
