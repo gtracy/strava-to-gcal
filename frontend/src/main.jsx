@@ -5,7 +5,7 @@ import { BrowserRouter } from 'react-router-dom'
 import { GoogleReCaptchaProvider } from 'react-google-recaptcha-v3'
 import App from './App.jsx'
 import './index.css'
-import ReactGA from 'react-ga4';
+import { initAnalytics } from './analytics';
 
 const defaultGoogleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 
@@ -98,11 +98,7 @@ async function init() {
   });
 
   // Initialize GA4
-  try {
-    ReactGA.initialize('G-9V6LR6MVNN');
-  } catch (err) {
-    console.warn('Failed to initialize GA4:', err);
-  }
+  initAnalytics('G-9V6LR6MVNN');
 
   const appContent = config.VITE_GOOGLE_CLIENT_ID ? (
     <GoogleOAuthProvider clientId={config.VITE_GOOGLE_CLIENT_ID}>
