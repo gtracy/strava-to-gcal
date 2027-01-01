@@ -8,16 +8,58 @@ const googleCalendarService = require('./services/googleCalendar');
 const userRepository = require('./repositories/user-repository');
 const emailService = require('./services/email');
 const axios = require('axios');
+const { TokenRevokedError } = require('./utils/api-errors');
 
 const getJwtSecret = async () => {
     return await config.getJwtSecret() || process.env.JWT_SECRET || 'dev-secret-key-do-not-use-in-prod';
 };
 
-const verifySession = async (headers) => {
-    if (!headers || !headers.authorization) throw new Error('Missing Authorization');
-    const token = headers.authorization.split(' ')[1];
+const createApiError = (message, statusCode, code, cause) => {
+    const err = new Error(message);
+    err.statusCode = statusCode;
+    if (code) err.code = code;
+    if (cause) err.cause = cause;
+    return err;
+};
+
+const verifySession = async (headers, logContext = {}) => {
+    const authHeader = headers?.authorization || headers?.Authorization;
+    if (!authHeader) {
+        throw createApiError('Please sign in to continue.', 401, 'MISSING_AUTH_HEADER');
+    }
+
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.split(' ')[1];
+    if (!token) {
+        throw createApiError('Please sign in to continue.', 401, 'MISSING_AUTH_HEADER');
+    }
+
     const secret = await getJwtSecret();
-    return jwt.verify(token, secret).googleUserId;
+    try {
+        const decoded = jwt.verify(token, secret);
+        logContext.googleUserId = decoded.googleUserId;
+        if (decoded.email) {
+            logContext.email = decoded.email;
+        }
+        return decoded.googleUserId;
+    } catch (e) {
+        if (e.name === 'TokenExpiredError') {
+            try {
+                const decoded = jwt.verify(token, secret, { ignoreExpiration: true });
+                if (decoded?.googleUserId) logContext.googleUserId = decoded.googleUserId;
+                if (decoded?.email) logContext.email = decoded.email;
+            } catch (_) {
+                // Signature invalid or token malformed despite expiry
+            }
+            if (e.expiredAt) {
+                logContext.tokenExpiredAt = e.expiredAt.toISOString();
+            }
+            throw createApiError('Your session has expired. Please sign in again.', 401, 'SESSION_EXPIRED', e);
+        }
+
+        logContext.authErrorName = e.name;
+        logContext.authErrorMessage = e.message;
+        throw createApiError('Invalid session. Please sign in again.', 401, 'SESSION_INVALID', e);
+    }
 };
 
 const verifyRecaptcha = async (token) => {
@@ -37,24 +79,35 @@ const verifyRecaptcha = async (token) => {
 
 const handleError = (error, context = {}) => {
     // Determine status code based on common error types or our explicit throwing
-    const statusCode = error.statusCode || error.response?.status || (error.message.includes('Unauthorized') ? 401 : 500);
+    const statusCode = error.statusCode || error.response?.status || (error.message?.includes('Unauthorized') ? 401 : 500);
+    const errorCode = error.code || (statusCode === 500 ? 'INTERNAL_SERVER_ERROR' : undefined);
 
-    const errorSummary = {
-        message: error.message,
-        name: error.name,
-        statusCode
+    const logPayload = {
+        err: error,
+        statusCode,
+        ...(errorCode && { errorCode }),
+        ...context
     };
 
-    // Log the error securely with pino
-    logger.error({ err: errorSummary, ...context }, 'Unhandled API Error');
+    // Log expected 4xx client/auth errors at warn; unexpected 5xx at error
+    if (statusCode >= 500) {
+        logger.error(logPayload, 'Unhandled API Error');
+    } else {
+        logger.warn(logPayload, 'API Request Error');
+    }
+
+    const responseBody = {
+        error: statusCode === 500 ? 'Internal Server Error' : error.message
+    };
+    if (errorCode) {
+        responseBody.code = errorCode;
+    }
 
     // Return a safe, sanitized client response
     return {
         statusCode,
         headers: { "Access-Control-Allow-Origin": "*" },
-        body: JSON.stringify({
-            error: statusCode === 500 ? 'Internal Server Error' : error.message
-        })
+        body: JSON.stringify(responseBody)
     };
 };
 
@@ -66,6 +119,7 @@ exports.handler = async (event) => {
     }, 'Incoming request');
 
     const { routeKey, rawQueryString, body, headers } = event;
+    const logContext = { routeKey };
 
     try {
         // --- Auth Endpoints ---
@@ -112,6 +166,8 @@ exports.handler = async (event) => {
             const payload = await authService.verifyGoogleToken(tokens.id_token);
             const googleUserId = payload.sub;
             const email = payload.email;
+            logContext.googleUserId = googleUserId;
+            logContext.email = email;
 
             // 3. Save/Update User
             let user = await userRepository.getUserByGoogleId(googleUserId);
@@ -132,7 +188,7 @@ exports.handler = async (event) => {
             logger.info({ googleUserId }, 'User authenticated with Google');
 
             const secret = await getJwtSecret();
-            const token = jwt.sign({ googleUserId }, secret, { expiresIn: '1d' });
+            const token = jwt.sign({ googleUserId, email }, secret, { expiresIn: '1d' });
 
             return {
                 statusCode: 200,
@@ -145,24 +201,16 @@ exports.handler = async (event) => {
         if (routeKey === 'POST /auth/strava') {
             const { code } = JSON.parse(body);
 
-            let authorizedGoogleId;
-            try {
-                authorizedGoogleId = await verifySession(headers);
-            } catch (e) {
-                const err = new Error('Unauthorized');
-                err.statusCode = 401;
-                throw err;
-            }
+            const authorizedGoogleId = await verifySession(headers, logContext);
 
             const stravaData = await authService.exchangeStravaCode(code);
             // stravaData: access_token, refresh_token, athlete: { id, ... }
 
             const user = await userRepository.getUserByGoogleId(authorizedGoogleId);
             if (!user) {
-                const err = new Error('User not found');
-                err.statusCode = 404;
-                throw err;
+                throw createApiError('User not found', 404, 'USER_NOT_FOUND');
             }
+            if (user.email && !logContext.email) logContext.email = user.email;
 
             user.stravaAccessToken = stravaData.access_token;
             user.stravaRefreshToken = stravaData.refresh_token;
@@ -200,21 +248,13 @@ exports.handler = async (event) => {
 
         // GET /user/status
         if (routeKey === 'GET /user/status') {
-            let googleUserId;
-            try {
-                googleUserId = await verifySession(headers);
-            } catch (e) {
-                const err = new Error('Unauthorized');
-                err.statusCode = 401;
-                throw err;
-            }
+            const googleUserId = await verifySession(headers, logContext);
 
             const user = await userRepository.getUserByGoogleId(googleUserId);
             if (!user) {
-                const err = new Error('User not found');
-                err.statusCode = 404;
-                throw err;
+                throw createApiError('User not found', 404, 'USER_NOT_FOUND');
             }
+            if (user.email && !logContext.email) logContext.email = user.email;
 
             return {
                 statusCode: 200,
@@ -233,30 +273,23 @@ exports.handler = async (event) => {
 
         // GET /user/calendars
         if (routeKey === 'GET /user/calendars') {
-            let googleUserId;
-            try {
-                googleUserId = await verifySession(headers);
-            } catch (e) {
-                const err = new Error('Unauthorized');
-                err.statusCode = 401;
-                throw err;
-            }
+            const googleUserId = await verifySession(headers, logContext);
 
             const user = await userRepository.getUserByGoogleId(googleUserId);
             if (!user) {
-                const err = new Error('User not found');
-                err.statusCode = 404;
-                throw err;
+                throw createApiError('User not found', 404, 'USER_NOT_FOUND');
             }
+            if (user.email && !logContext.email) logContext.email = user.email;
 
             // Refresh Google Token if needed to call Calendar API
             let googleCredentials;
             try {
                 googleCredentials = await authService.refreshGoogleToken(user.googleRefreshToken);
             } catch (e) {
-                const err = new Error('Failed to refresh Google token');
-                err.statusCode = 401;
-                throw err;
+                if (e instanceof TokenRevokedError) {
+                    throw createApiError('Your Google Calendar access expired or was revoked. Please sign in again to reconnect.', 401, 'GOOGLE_TOKEN_REVOKED', e);
+                }
+                throw createApiError('Failed to refresh Google token. Please sign in again.', 401, 'GOOGLE_TOKEN_REFRESH_FAILED', e);
             }
 
             const googleConfig = await config.getGoogle();
@@ -288,30 +321,23 @@ exports.handler = async (event) => {
 
         // POST /user/calendars/strava
         if (routeKey === 'POST /user/calendars/strava') {
-            let googleUserId;
-            try {
-                googleUserId = await verifySession(headers);
-            } catch (e) {
-                const err = new Error('Unauthorized');
-                err.statusCode = 401;
-                throw err;
-            }
+            const googleUserId = await verifySession(headers, logContext);
 
             const user = await userRepository.getUserByGoogleId(googleUserId);
             if (!user) {
-                const err = new Error('User not found');
-                err.statusCode = 404;
-                throw err;
+                throw createApiError('User not found', 404, 'USER_NOT_FOUND');
             }
+            if (user.email && !logContext.email) logContext.email = user.email;
 
             // Refresh Google Token if needed to call Calendar API
             let googleCredentials;
             try {
                 googleCredentials = await authService.refreshGoogleToken(user.googleRefreshToken);
             } catch (e) {
-                const err = new Error('Failed to refresh Google token');
-                err.statusCode = 401;
-                throw err;
+                if (e instanceof TokenRevokedError) {
+                    throw createApiError('Your Google Calendar access expired or was revoked. Please sign in again to reconnect.', 401, 'GOOGLE_TOKEN_REVOKED', e);
+                }
+                throw createApiError('Failed to refresh Google token. Please sign in again.', 401, 'GOOGLE_TOKEN_REFRESH_FAILED', e);
             }
 
             const googleConfig = await config.getGoogle();
@@ -356,22 +382,14 @@ exports.handler = async (event) => {
 
         // PATCH /user
         if (routeKey === 'PATCH /user') {
-            let googleUserId;
-            try {
-                googleUserId = await verifySession(headers);
-            } catch (e) {
-                const err = new Error('Unauthorized');
-                err.statusCode = 401;
-                throw err;
-            }
+            const googleUserId = await verifySession(headers, logContext);
 
             const updates = JSON.parse(body);
             const user = await userRepository.getUserByGoogleId(googleUserId);
             if (!user) {
-                const err = new Error('User not found');
-                err.statusCode = 404;
-                throw err;
+                throw createApiError('User not found', 404, 'USER_NOT_FOUND');
             }
+            if (user.email && !logContext.email) logContext.email = user.email;
 
             if (updates.selectedCalendarId) {
                 user.selectedCalendarId = updates.selectedCalendarId;
@@ -386,14 +404,7 @@ exports.handler = async (event) => {
 
         // DELETE /user
         if (routeKey === 'DELETE /user') {
-            let googleUserId;
-            try {
-                googleUserId = await verifySession(headers);
-            } catch (e) {
-                const err = new Error('Unauthorized');
-                err.statusCode = 401;
-                throw err;
-            }
+            const googleUserId = await verifySession(headers, logContext);
 
             const user = await userRepository.getUserByGoogleId(googleUserId);
             if (!user) {
@@ -404,6 +415,7 @@ exports.handler = async (event) => {
                     body: JSON.stringify({ success: true, message: 'Account already deleted' })
                 };
             }
+            if (user.email && !logContext.email) logContext.email = user.email;
 
             // Concurrently revoke tokens
             const revocations = [];
@@ -563,6 +575,6 @@ exports.handler = async (event) => {
         return { statusCode: 404, headers: { "Access-Control-Allow-Origin": "*" }, body: JSON.stringify({ error: 'Not Found' }) };
 
     } catch (error) {
-        return handleError(error, { routeKey });
+        return handleError(error, logContext);
     }
 };
