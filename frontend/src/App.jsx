@@ -8,6 +8,33 @@ import Support from './Support';
 import './App.css'
 import { trackPageView, trackEvent } from './analytics';
 
+const isTokenExpired = (token) => {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(base64));
+    if (!payload.exp) return false;
+    return payload.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+};
+
+const getAuthErrorMessage = (err) => {
+  const code = err.response?.data?.code;
+  if (code === 'SESSION_EXPIRED') {
+    return 'Your session has expired. Please sign in again.';
+  }
+  if (code === 'GOOGLE_TOKEN_REVOKED' || code === 'GOOGLE_TOKEN_REFRESH_FAILED') {
+    return 'Your Google Calendar access expired or was revoked. Please sign in again to reconnect.';
+  }
+  if (err.response?.status === 404 || code === 'USER_NOT_FOUND') {
+    return 'Your account could not be found. Please sign in again.';
+  }
+  return err.response?.data?.error || 'Your session has expired. Please sign in again.';
+};
+
 function App({ dynamicConfig }) {
   const API_URL = dynamicConfig?.VITE_API_URL || import.meta.env.VITE_API_URL;
   const STRAVA_CLIENT_ID = dynamicConfig?.VITE_STRAVA_CLIENT_ID || import.meta.env.VITE_STRAVA_CLIENT_ID;
@@ -123,8 +150,12 @@ function App({ dynamicConfig }) {
     const storedUser = localStorage.getItem('strava_gcal_user');
     const token = localStorage.getItem('strava_gcal_token');
     if (storedUser && token && !user && !code) {
-      setUser(JSON.parse(storedUser));
-      fetchCalendars(token);
+      if (isTokenExpired(token)) {
+        handleLogout('Your session has expired. Please sign in again.', 'error');
+      } else {
+        setUser(JSON.parse(storedUser));
+        fetchCalendars(token);
+      }
     }
   }, []);
 
@@ -217,7 +248,7 @@ function App({ dynamicConfig }) {
         return;
       }
       if (err.response?.status === 401 || err.response?.status === 404) {
-        handleLogout();
+        handleLogout(getAuthErrorMessage(err), 'error');
       }
     }
   };
@@ -246,7 +277,7 @@ function App({ dynamicConfig }) {
     } catch (err) {
       console.error("Failed to create calendar", err);
       if (err.response?.status === 401 || err.response?.status === 404) {
-        handleLogout();
+        handleLogout(getAuthErrorMessage(err), 'error');
         return;
       }
       const errorMsg = err.response?.data?.error || 'Failed to create calendar';
@@ -292,6 +323,8 @@ function App({ dynamicConfig }) {
       // Gracefully handle 404: if the user is already deleted, just log them out and reset UI
       if (err.response?.status === 404) {
         handleLogout('Account disconnected successfully!', 'success');
+      } else if (err.response?.status === 401) {
+        handleLogout(getAuthErrorMessage(err), 'error');
       } else {
         const errorMsg = err.response?.data?.error || 'Failed to delete account';
         showMessage(errorMsg);
@@ -319,7 +352,7 @@ function App({ dynamicConfig }) {
     } catch (err) {
       console.error("Failed to update calendar preference", err);
       if (err.response?.status === 401) {
-        handleLogout();
+        handleLogout(getAuthErrorMessage(err), 'error');
         return;
       }
       const errorMsg = err.response?.data?.error || 'Failed to save calendar preference';
@@ -355,7 +388,7 @@ function App({ dynamicConfig }) {
     } catch (err) {
       console.error("Strava Connection Error", err);
       if (err.response?.status === 401) {
-        handleLogout();
+        handleLogout(getAuthErrorMessage(err), 'error');
         return;
       }
       const errorMsg = err.response?.data?.error || 'Strava Connection Failed';

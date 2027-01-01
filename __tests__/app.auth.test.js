@@ -4,6 +4,8 @@ const authService = require('../src/services/auth');
 const userRepository = require('../src/repositories/user-repository');
 const googleCalendarService = require('../src/services/googleCalendar');
 const queueService = require('../src/services/queue');
+const logger = require('../src/logger');
+const { TokenRevokedError } = require('../src/utils/api-errors');
 const jwt = require('jsonwebtoken');
 
 jest.mock('../src/services/auth');
@@ -43,6 +45,7 @@ describe('Auth Endpoints', () => {
         // Verify token can be decoded
         const decoded = jwt.verify(body.token, 'test-secret');
         expect(decoded.googleUserId).toBe('12345');
+        expect(decoded.email).toBe('test@example.com');
     });
 
     it('GET /user/status should succeed with valid JWT', async () => {
@@ -256,5 +259,133 @@ describe('Auth Endpoints', () => {
         const response = await app.handler({ routeKey: 'POST /auth/google', body: JSON.stringify({ code: 'c', redirectUri: 'http://localhost' }) });
         expect(response.statusCode).toBe(200);
         expect(userRepository.saveUser.mock.calls[0][0].userCreationTime).toBe('2026-09-19T12:00:00.000Z');
+    });
+
+    it('GET /user/calendars with expired JWT returns SESSION_EXPIRED and logs email and googleUserId at warn', async () => {
+        const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+        const expiredToken = jwt.sign(
+            { googleUserId: '12345', email: 'runner@example.com' },
+            'test-secret',
+            { expiresIn: -10 }
+        );
+
+        const response = await app.handler({
+            routeKey: 'GET /user/calendars',
+            headers: { authorization: `Bearer ${expiredToken}` }
+        });
+
+        expect(response.statusCode).toBe(401);
+        const body = JSON.parse(response.body);
+        expect(body.code).toBe('SESSION_EXPIRED');
+        expect(body.error).toContain('session has expired');
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                routeKey: 'GET /user/calendars',
+                googleUserId: '12345',
+                email: 'runner@example.com',
+                errorCode: 'SESSION_EXPIRED',
+                statusCode: 401,
+                tokenExpiredAt: expect.any(String)
+            }),
+            'API Request Error'
+        );
+        warnSpy.mockRestore();
+    });
+
+    it('GET /user/calendars with missing Authorization returns MISSING_AUTH_HEADER', async () => {
+        const response = await app.handler({
+            routeKey: 'GET /user/calendars',
+            headers: {}
+        });
+
+        expect(response.statusCode).toBe(401);
+        const body = JSON.parse(response.body);
+        expect(body.code).toBe('MISSING_AUTH_HEADER');
+    });
+
+    it('GET /user/calendars with invalid JWT returns SESSION_INVALID and logs authErrorName', async () => {
+        const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+        const response = await app.handler({
+            routeKey: 'GET /user/calendars',
+            headers: { authorization: 'Bearer invalid.jwt.token' }
+        });
+
+        expect(response.statusCode).toBe(401);
+        const body = JSON.parse(response.body);
+        expect(body.code).toBe('SESSION_INVALID');
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                routeKey: 'GET /user/calendars',
+                errorCode: 'SESSION_INVALID',
+                authErrorName: 'JsonWebTokenError'
+            }),
+            'API Request Error'
+        );
+        warnSpy.mockRestore();
+    });
+
+    it('GET /user/calendars when Google token is revoked returns GOOGLE_TOKEN_REVOKED and logs email', async () => {
+        const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+        const token = jwt.sign({ googleUserId: '12345' }, 'test-secret');
+        userRepository.getUserByGoogleId.mockResolvedValue({
+            googleUserId: '12345',
+            email: 'revoked@example.com',
+            googleRefreshToken: 'refresh_123'
+        });
+        authService.refreshGoogleToken.mockRejectedValue(new TokenRevokedError('google', new Error('invalid_grant')));
+
+        const response = await app.handler({
+            routeKey: 'GET /user/calendars',
+            headers: { authorization: `Bearer ${token}` }
+        });
+
+        expect(response.statusCode).toBe(401);
+        const body = JSON.parse(response.body);
+        expect(body.code).toBe('GOOGLE_TOKEN_REVOKED');
+        expect(body.error).toContain('Google Calendar access expired or was revoked');
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                routeKey: 'GET /user/calendars',
+                googleUserId: '12345',
+                email: 'revoked@example.com',
+                errorCode: 'GOOGLE_TOKEN_REVOKED',
+                statusCode: 401
+            }),
+            'API Request Error'
+        );
+        warnSpy.mockRestore();
+    });
+
+    it('GET /user/calendars unexpected 500 error logs at error level with user email', async () => {
+        const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
+        const token = jwt.sign({ googleUserId: '12345', email: 'boom@example.com' }, 'test-secret');
+        userRepository.getUserByGoogleId.mockResolvedValue({
+            googleUserId: '12345',
+            email: 'boom@example.com',
+            googleRefreshToken: 'refresh_123'
+        });
+        authService.refreshGoogleToken.mockResolvedValue({ access_token: 'new_token' });
+        googleCalendarService.listCalendars.mockRejectedValue(new Error('Upstream timeout'));
+
+        const response = await app.handler({
+            routeKey: 'GET /user/calendars',
+            headers: { authorization: `Bearer ${token}` }
+        });
+
+        expect(response.statusCode).toBe(500);
+        const body = JSON.parse(response.body);
+        expect(body.code).toBe('INTERNAL_SERVER_ERROR');
+        expect(body.error).toBe('Internal Server Error');
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                routeKey: 'GET /user/calendars',
+                googleUserId: '12345',
+                email: 'boom@example.com',
+                errorCode: 'INTERNAL_SERVER_ERROR',
+                statusCode: 500
+            }),
+            'Unhandled API Error'
+        );
+        errorSpy.mockRestore();
     });
 });
